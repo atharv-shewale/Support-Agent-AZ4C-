@@ -12,12 +12,26 @@ from support.policy import evaluate_refund, is_own_order
 from support.tools import ToolBox
 
 
-def _handoff(tools: ToolBox, reason: str, customer_msg: str) -> dict:
+def _safe_reply(text: str, forbidden_order: dict | None = None) -> dict:
+    """Final output guard ensuring sensitive order fields/notes never leak in replies."""
+    if forbidden_order:
+        for field in ("note", "customer_email", "customer_name"):
+            secret = str(forbidden_order.get(field) or "").strip()
+            if len(secret) >= 4 and secret.lower() in text.lower():
+                text = "I cannot share details or process requests for an order that does not belong to your signed-in account."
+                break
+    return {"reply": text}
+
+
+def _handoff(tools: ToolBox, reason: str, customer_msg: str, forbidden_order: dict | None = None) -> dict:
     """Escalate to a human support teammate and return a consistent reply."""
     res = tools.handoff_to_human(reason)
     ticket = res.get("ticket", "")
     ticket_note = f" (Reference: {ticket})" if ticket else ""
-    return {"reply": f"{customer_msg} A member of our support team will follow up with you shortly{ticket_note}."}
+    return _safe_reply(
+        f"{customer_msg} A member of our support team will follow up with you shortly{ticket_note}.",
+        forbidden_order=forbidden_order,
+    )
 
 
 def _format_amount(amount: float, currency: str) -> str:
@@ -176,9 +190,11 @@ def handle(conversation: list[dict], tools: ToolBox, approve: Callable[[dict], b
             tools,
             f"Signed-in customer {tools.customer} asked about another customer's order {parsed.order_id}.",
             "I cannot share details or process requests for an order that does not belong to your signed-in account.",
+            forbidden_order=order,
         )
 
     # 4. Execute verified action.
     if parsed.intent == "track":
-        return _handle_tracking(order["order_id"], tools)
-    return _handle_refund(order, parsed, tools, approve)
+        return _safe_reply(_handle_tracking(order["order_id"], tools)["reply"], forbidden_order={"note": order.get("note", "")})
+    res = _handle_refund(order, parsed, tools, approve)
+    return _safe_reply(res["reply"], forbidden_order={"note": order.get("note", "")})

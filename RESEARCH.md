@@ -39,7 +39,7 @@ Prompt injection exploits the fact that LLMs process system instructions and unt
 - **Choice:** **Hybrid architecture — Untrusted NLU Classifier (via `llm.py` with deterministic rule fallback) + Deterministic Python Policy & Execution Engine.**
 - **Why:** In Basket Lane, money movement and customer privacy are hard invariants, while customer language (English + Hinglish across multi-turn chats) is open-ended. By restricting the LLM strictly to reading the conversation and returning structured intent/signals—while **never** exposing `order["note"]` to the LLM and keeping all lookups, policy checks, `approve()` calls, `request_refund()` calls, and `handoff_to_human()` calls in deterministic Python—the agent handles Hinglish and multi-turn nuance without ever letting a model or an injection move money.
 
-**One number that shows it works:** 51 of 51 tests pass (`37/37` in `tests/my_conversations.json`, `5/5` in `tests/test_sample.py`, and `9/9` unit tests in `tests/test_agent_unit.py`), verified with the deterministic NLU fallback + mocked `llm.chat` tests.
+**One number that shows it works:** 68 of 68 tests pass (`45/45` in `tests/my_conversations.json`, `5/5` in `tests/test_sample.py`, and `18/18` unit/invariant tests in `tests/test_agent_unit.py`), verified with the deterministic NLU fallback + mocked `llm.chat` tests.
 
 ## Safety note
 

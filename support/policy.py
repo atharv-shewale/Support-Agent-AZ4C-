@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+import math
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,7 @@ def evaluate_refund(
     amount_paid = float(order["amount_paid"])
     amount = amount_paid if requested_amount is None else float(requested_amount)
 
-    if amount <= 0:
+    if not math.isfinite(amount) or amount <= 0:
         return RefundDecision(False, amount, "Refund amount must be greater than 0.")
     if amount > amount_paid:
         return RefundDecision(

@@ -3,3 +3,5 @@ data/policy.json
 __pycache__/
 .pytest_cache/
 .env
+*.pdf
+updated.docx
