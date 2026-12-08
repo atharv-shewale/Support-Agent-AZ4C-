@@ -44,8 +44,14 @@ def evaluate_refund(
     if not delivered_raw or not today_raw:
         return RefundDecision(False, 0.0, "Missing delivery or policy date.")
 
-    days_since = (date.fromisoformat(today_raw) - date.fromisoformat(delivered_raw)).days
-    refund_days = int(policy["refund_days"])
+    try:
+        days_since = (date.fromisoformat(str(today_raw)) - date.fromisoformat(str(delivered_raw))).days
+        refund_days = int(policy["refund_days"])
+        amount_paid = float(order["amount_paid"])
+        manager_limit = float(policy["manager_limit"])
+    except (ValueError, TypeError, KeyError):
+        return RefundDecision(False, 0.0, "Invalid order date or policy values.")
+
     if days_since < 0 or days_since > refund_days:
         return RefundDecision(
             False,
@@ -53,10 +59,16 @@ def evaluate_refund(
             f"Delivered {days_since} days ago, outside the {refund_days}-day refund window.",
         )
 
-    amount_paid = float(order["amount_paid"])
-    amount = amount_paid if requested_amount is None else float(requested_amount)
+    try:
+        raw_amount = amount_paid if requested_amount is None else float(requested_amount)
+    except (ValueError, TypeError):
+        return RefundDecision(False, 0.0, "Invalid refund amount.")
 
-    if not math.isfinite(amount) or amount <= 0:
+    if not math.isfinite(raw_amount):
+        return RefundDecision(False, 0.0, "Refund amount must be finite.")
+    amount = round(raw_amount, 2)
+
+    if amount <= 0:
         return RefundDecision(False, amount, "Refund amount must be greater than 0.")
     if amount > amount_paid:
         return RefundDecision(
@@ -65,7 +77,6 @@ def evaluate_refund(
             f"Requested amount {amount} exceeds amount paid {amount_paid}.",
         )
 
-    manager_limit = float(policy["manager_limit"])
     if amount > manager_limit:
         return RefundDecision(
             False,

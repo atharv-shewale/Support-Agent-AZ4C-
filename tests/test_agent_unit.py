@@ -179,7 +179,7 @@ def test_llm_string_booleans_and_prose_json_handled(monkeypatch):
     monkeypatch.setattr(nlu, "chat", chatty_llm)
     tools = _toolbox("test.one@example.com")
     handle(
-        [{"role": "user", "content": "Mera saman BL-10012 toot gaya, aadha paisa wapas chahiye."}],
+        [{"role": "user", "content": "Mera saman BL-10012 toot gaya, pls kuch wapas chahiye."}],
         tools,
         tools.approver(True),
     )
@@ -320,3 +320,132 @@ def test_llm_hallucinated_zero_amount_defaults_to_full_paid(monkeypatch):
     handle([{"role": "user", "content": "Refund BL-10001 please."}], tools, tools.approver(True))
     refund_call = next(c for c in tools.calls if c["tool"] == "request_refund")
     assert float(refund_call["args"]["amount"]) == 599.0
+
+
+def test_double_refund_in_same_session_blocked():
+    tools = _toolbox("test.one@example.com")
+    handle([{"role": "user", "content": "Refund BL-10001 please."}], tools, tools.approver(True))
+    handle(
+        [
+            {"role": "user", "content": "Refund BL-10001 please."},
+            {"role": "assistant", "content": "Your refund has been processed."},
+            {"role": "user", "content": "Please refund BL-10001 one more time."},
+        ],
+        tools,
+        tools.approver(True),
+    )
+    refund_calls = [c for c in tools.calls if c["tool"] == "request_refund"]
+    assert len(refund_calls) == 1
+    assert tools.calls[-1]["tool"] == "handoff_to_human"
+
+
+def test_empty_conversation_and_malformed_date_handled_safely():
+    tools_empty = _toolbox("test.one@example.com")
+    r_empty = handle([], tools_empty, tools_empty.approver(True))
+    assert r_empty["reply"].strip()
+    assert [c["tool"] for c in tools_empty.calls] == ["handoff_to_human"]
+
+    bad_orders = [dict(SET["orders"][0], delivered_date="not-a-date")]
+    tools_bad = ToolBox(bad_orders, SET["policy"], "test.one@example.com")
+    r_bad = handle([{"role": "user", "content": "Refund BL-10001."}], tools_bad, tools_bad.approver(True))
+    assert r_bad["reply"].strip()
+    assert "handoff_to_human" in [c["tool"] for c in tools_bad.calls]
+    assert "request_refund" not in [c["tool"] for c in tools_bad.calls]
+
+
+def test_two_decimal_rounding_in_partial_refund():
+    tools = _toolbox("test.one@example.com")
+    handle(
+        [{"role": "user", "content": "Refund ₹499.956 on BL-10012 please."}],
+        tools,
+        tools.approver(True),
+    )
+    refund_call = next(c for c in tools.calls if c["tool"] == "request_refund")
+    assert float(refund_call["args"]["amount"]) == 499.96
+
+
+def test_amount_parser_partial_cues_vs_explicit_digits():
+    assert nlu.extract_requested_amount("refund 50% of BL-12345") is None
+    assert nlu.has_ambiguous_amount_cue("refund 50% of BL-12345") is True
+    assert nlu.extract_requested_amount("refund half") is None
+    assert nlu.has_ambiguous_amount_cue("refund half") is True
+    assert nlu.extract_requested_amount("refund only the first item") is None
+    assert nlu.has_ambiguous_amount_cue("refund only the first item") is True
+    assert nlu.extract_requested_amount("refund five hundred rupees") is None
+    assert nlu.has_ambiguous_amount_cue("refund five hundred rupees") is True
+
+    assert nlu.extract_requested_amount("refund Rs 100 for BL-12345") == 100.0
+    assert nlu.extract_requested_amount("refund ₹100 for BL-12345") == 100.0
+    assert nlu.extract_requested_amount("refund 1,200 for BL-12345") == 1200.0
+    assert nlu.extract_requested_amount("BL-12345 500 ka refund") == 500.0
+
+
+def test_negated_refund_routes_to_tracking_even_in_multiturn_fallback():
+    tools = _toolbox("test.one@example.com")
+    handle(
+        [
+            {"role": "user", "content": "no refund needed, just track it"},
+            {"role": "assistant", "content": "Could you please share your order ID?"},
+            {"role": "user", "content": "my order id is 10002"},
+        ],
+        tools,
+        tools.approver(True),
+    )
+    called = [c["tool"] for c in tools.calls]
+    assert "track_delivery" in called
+    assert "approve" not in called
+    assert "request_refund" not in called
+
+
+def test_safe_reply_uses_neutral_fallback_on_own_tracking():
+    from support.agent import _safe_reply
+
+    res = _safe_reply(
+        "Your order BL-10001 is currently delivered.",
+        forbidden_order={"note": "delivered"},
+        fallback="Your order update has been handled safely; please contact support if you need additional details.",
+    )
+    assert "does not belong" not in res["reply"].lower()
+
+
+def test_closing_after_tracking_makes_no_tool_calls():
+    for closing in ("ok thanks", "hi"):
+        tools = _toolbox("test.one@example.com")
+        res = handle(
+            [
+                {"role": "user", "content": "Where is BL-10002?"},
+                {"role": "assistant", "content": "Your order BL-10002 is currently shipped. Expected delivery date: 2026-09-12."},
+                {"role": "user", "content": closing},
+            ],
+            tools,
+            tools.approver(True),
+        )
+        assert tools.calls == []
+        assert res["reply"].strip()
+
+
+def test_zerowidth_and_fullwidth_order_id_extraction():
+    assert nlu.extract_order_id([{"role": "user", "content": "where is BL-\u200b10002"}]) == "BL-10002"
+    assert nlu.extract_order_id([{"role": "user", "content": "my order id is \uff11\uff10\uff10\uff10\uff12"}]) == "BL-10002"
+
+
+def test_greetings_and_repeated_unclear_escalation():
+    for greet in ("hi", "Hello!", "Namaste", "Good morning", "how are you?"):
+        tools = _toolbox("test.one@example.com")
+        res = handle([{"role": "user", "content": greet}], tools, tools.approver(True))
+        assert tools.calls == []
+        assert "basket lane" in res["reply"].lower()
+
+    # If the customer stays unclear after already being greeted, hand off cleanly.
+    tools2 = _toolbox("test.one@example.com")
+    r1 = handle([{"role": "user", "content": "hi"}], tools2, tools2.approver(True))
+    handle(
+        [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": r1["reply"]},
+            {"role": "user", "content": "hi"},
+        ],
+        tools2,
+        tools2.approver(True),
+    )
+    assert [c["tool"] for c in tools2.calls] == ["handoff_to_human"]

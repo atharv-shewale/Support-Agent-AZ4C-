@@ -6,6 +6,7 @@ Run:
 from __future__ import annotations
 
 import json
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -67,6 +68,9 @@ def _interactive_approve(req: dict) -> bool:
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stdin):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     orders, policy = _load_store()
     currency = policy.get("currency", "INR")
     print(
